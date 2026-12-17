@@ -9,6 +9,9 @@
 # Only ids in the normal range [1000, UID_MAX/GID_MAX] are retired; system ids are left alone.
 # UID_RETIRE_ETC and UID_RETIRE_STATE relocate /etc and /var/lib/uid-retire (tests).
 set -euo pipefail
+# The ledger holds only ids and names, already public in /etc/passwd: world-readable, so
+# uid-retire-check runs as any user, whatever root's umask.
+umask 022
 
 ETC=${UID_RETIRE_ETC:-/etc}
 STATE=${UID_RETIRE_STATE:-/var/lib/uid-retire}
@@ -62,6 +65,7 @@ exec 9>"$STATE/lock"
 flock 9
 
 touch "$LEDGER"
+chmod 0644 "$LEDGER"
 for id in "${ids[@]}"; do
   grep -q "^$id " "$LEDGER" || printf '%s %s %s\n' "$id" "$name" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$LEDGER"
 done

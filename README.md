@@ -31,6 +31,8 @@ code, so it is not used.
    the user's private group of the same name) or `/etc/group` (group's gid).
 2. Ignores ids outside the normal range `[1000, UID_MAX/GID_MAX]`: system accounts and `nobody`.
 3. Appends `uid|gid <id> <name> <UTC time>` to the ledger `/var/lib/uid-retire/retired`, once.
+   The ledger is world-readable (mode 0644 whatever root's umask): it holds only ids and names,
+   already public in `/etc/passwd`, and lets the check run as any user.
 4. Raises `UID_MIN`/`GID_MIN` in `/etc/login.defs` (read by `useradd`/`groupadd`) and
    `FIRST_UID`/`FIRST_GID` in `/etc/adduser.conf` (read by `adduser`) to max(retired) + 1. It
    never lowers them. Files are rewritten atomically, keeping owner and mode, under a lock.
@@ -62,7 +64,7 @@ Rejected alternatives:
 ```
 sudo ./install.sh --dry-run   # print the actions
 sudo ./install.sh             # install the hook, the check, the ledger directory; run the check
-uid-retire-check              # silent when the guarantee holds
+/usr/local/sbin/uid-retire-check   # silent when the guarantee holds (any user)
 cat /var/lib/uid-retire/retired
 ```
 
@@ -71,7 +73,7 @@ End-to-end check after installing (burns one uid):
 ```
 sudo useradd uid-retire-probe && sudo userdel uid-retire-probe
 tail -1 /var/lib/uid-retire/retired; grep -E '^(UID|GID)_MIN' /etc/login.defs
-uid-retire-check && echo pass
+/usr/local/sbin/uid-retire-check && echo pass
 ```
 
 ## Tests

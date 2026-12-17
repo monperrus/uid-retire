@@ -75,6 +75,9 @@ expect "check fails when UID_MIN is lowered" 'check_out | grep -q "UID_MIN is 10
 rm "$T/etc/shadow-maint/groupdel-pre.d/retire-uid"
 expect "check fails when a hook is missing" 'check_out | grep -q "hook missing"'
 setup
+(umask 077; del userdel agents)
+expect "root umask 077: ledger still world-readable" '[ "$(stat -c %a "$T/state/retired")" = 644 ]'
+setup
 chmod 0640 "$T/etc/login.defs"
 del userdel agents
 expect "login.defs mode kept" '[ "$(stat -c %a "$T/etc/login.defs")" = 640 ]'
