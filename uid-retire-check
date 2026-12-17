@@ -1,0 +1,44 @@
+#!/bin/bash
+# uid-retire-check: pass/fail check of the retire-uid guarantee. Silent and exit 0 when it holds;
+# one line per violation on stdout and exit 1 otherwise. Violations:
+#   - the hook is missing or not executable in userdel-pre.d / groupdel-pre.d;
+#   - UID_MIN/GID_MIN (login.defs) or FIRST_UID/FIRST_GID (adduser.conf) below max(retired) + 1;
+#   - a live user or group holds a retired id under another name (created with an explicit
+#     -u/-g, or by hand). The same name is no violation: the hook runs before userdel/groupdel,
+#     which can still refuse afterwards (user logged in), leaving the entry in place.
+# UID_RETIRE_ETC and UID_RETIRE_STATE relocate /etc and /var/lib/uid-retire (tests).
+set -euo pipefail
+
+ETC=${UID_RETIRE_ETC:-/etc}
+STATE=${UID_RETIRE_STATE:-/var/lib/uid-retire}
+LEDGER=$STATE/retired
+fail=0
+
+bad() {
+  echo "uid-retire-check: $*"
+  fail=1
+}
+
+for dir in userdel-pre.d groupdel-pre.d; do
+  [ -x "$ETC/shadow-maint/$dir/retire-uid" ] || bad "hook missing or not executable: $ETC/shadow-maint/$dir/retire-uid"
+done
+
+if [ -f "$LEDGER" ]; then
+  for kind in uid gid; do
+    floor=$(awk -v k="$kind" '$1 == k && $2 + 0 > m { m = $2 + 0 } END { print (m ? m + 1 : 0) }' "$LEDGER")
+    [ "$floor" -gt 0 ] || continue
+    if [ "$kind" = uid ]; then defs=UID_MIN conf=FIRST_UID db=passwd; else defs=GID_MIN conf=FIRST_GID db=group; fi
+    v=$(awk -v k="$defs" '$1 == k { v = $2 } END { print (v == "" ? 1000 : v) }' "$ETC/login.defs")
+    [ "$v" -ge "$floor" ] || bad "$defs is $v in $ETC/login.defs, below $floor"
+    if [ -f "$ETC/adduser.conf" ]; then
+      v=$(awk -F= -v k="$conf" '$1 == k { v = $2 } END { print (v == "" ? 1000 : v) }' "$ETC/adduser.conf")
+      [ "$v" -ge "$floor" ] || bad "$conf is $v in $ETC/adduser.conf, below $floor"
+    fi
+    awk -v k="$kind" -v db="$db" '
+      NR == FNR { if ($1 == k) retired[$2] = $3; next }
+      ($3 in retired) && retired[$3] != $1 { print "uid-retire-check: " db " entry " $1 " holds retired " k " " $3 " (was " retired[$3] ")"; bad = 1 }
+      END { exit bad }' "$LEDGER" FS=: "$ETC/$db" || fail=1
+  done
+fi
+
+exit "$fail"

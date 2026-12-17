@@ -1,0 +1,117 @@
+#!/bin/bash
+# retire-uid: shadow-utils userdel-pre.d / groupdel-pre.d hook that makes a deleted uid or gid
+# never come back. It records the id in a ledger, then raises the floor from which useradd
+# (UID_MIN/GID_MIN in login.defs) and adduser (FIRST_UID/FIRST_GID in adduser.conf) pick new
+# ids to max(retired) + 1, never lowering it. A non-zero exit makes userdel/groupdel abort
+# (shadow >= 4.10), so a broken hook blocks the deletion instead of failing silently.
+#
+# Input (from run_parts): ACTION=userdel|groupdel, SUBJECT=<user or group name>.
+# Only ids in the normal range [1000, UID_MAX/GID_MAX] are retired; system ids are left alone.
+# UID_RETIRE_ETC and UID_RETIRE_STATE relocate /etc and /var/lib/uid-retire (tests).
+set -euo pipefail
+
+ETC=${UID_RETIRE_ETC:-/etc}
+STATE=${UID_RETIRE_STATE:-/var/lib/uid-retire}
+LEDGER=$STATE/retired
+LOGIN_DEFS=$ETC/login.defs
+ADDUSER_CONF=$ETC/adduser.conf
+NORMAL_MIN=1000
+
+die() {
+  echo "retire-uid: $*" >&2
+  exit 1
+}
+
+name=${SUBJECT:-}
+[ -n "$name" ] || die "SUBJECT is unset"
+[ -f "$LOGIN_DEFS" ] || die "$LOGIN_DEFS missing"
+
+# login.defs value of KEY, or DEFAULT when absent or commented out.
+defs_get() {
+  awk -v k="$1" -v d="$2" '$1 == k { v = $2 } END { print (v == "" ? d : v) }' "$LOGIN_DEFS"
+}
+
+uid_max=$(defs_get UID_MAX 60000)
+gid_max=$(defs_get GID_MAX 60000)
+
+# Ids to retire, as "kind id" lines.
+ids=()
+case ${ACTION:-} in
+  userdel)
+    entry=$(awk -F: -v n="$name" '$1 == n { print $3, $4; exit }' "$ETC/passwd")
+    [ -n "$entry" ] || exit 0 # not a local user: userdel reports it
+    read -r uid gid <<<"$entry"
+    [ "$uid" -ge "$NORMAL_MIN" ] && [ "$uid" -le "$uid_max" ] && ids+=("uid $uid")
+    # The primary group goes with the user only when it is the user's private group.
+    group=$(awk -F: -v g="$gid" '$3 == g { print $1; exit }' "$ETC/group")
+    if [ "$group" = "$name" ] && [ "$gid" -ge "$NORMAL_MIN" ] && [ "$gid" -le "$gid_max" ]; then
+      ids+=("gid $gid")
+    fi
+    ;;
+  groupdel)
+    gid=$(awk -F: -v n="$name" '$1 == n { print $3; exit }' "$ETC/group")
+    [ -n "$gid" ] || exit 0
+    [ "$gid" -ge "$NORMAL_MIN" ] && [ "$gid" -le "$gid_max" ] && ids+=("gid $gid")
+    ;;
+  *) die "unexpected ACTION '${ACTION:-}'" ;;
+esac
+[ "${#ids[@]}" -gt 0 ] || exit 0
+
+mkdir -p "$STATE"
+exec 9>"$STATE/lock"
+flock 9
+
+touch "$LEDGER"
+for id in "${ids[@]}"; do
+  grep -q "^$id " "$LEDGER" || printf '%s %s %s\n' "$id" "$name" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$LEDGER"
+done
+
+# Highest retired id of KIND, plus one; 0 when none.
+floor() {
+  awk -v k="$1" '$1 == k && $2 + 0 > m { m = $2 + 0 } END { print (m ? m + 1 : 0) }' "$LEDGER"
+}
+
+# Rewrite FILE through an awk program, keeping owner and mode; atomic rename.
+rewrite() {
+  local file=$1 tmp
+  shift
+  tmp=$(mktemp "$file.retire-uid.XXXXXX")
+  awk "$@" "$file" >"$tmp"
+  chmod --reference="$file" "$tmp"
+  chown --reference="$file" "$tmp"
+  mv "$tmp" "$file"
+}
+
+# Set KEY in login.defs to at least VALUE (whitespace-separated syntax).
+raise_defs() {
+  local key=$1 value=$2 current
+  current=$(defs_get "$key" "$NORMAL_MIN")
+  [ "$current" -lt "$value" ] || return 0
+  rewrite "$LOGIN_DEFS" -v k="$key" -v v="$value" '
+    $1 == k { print k "\t\t\t " v; done = 1; next }
+    { print }
+    END { if (!done) print k "\t\t\t " v }'
+}
+
+# Set KEY in adduser.conf to at least VALUE (KEY=VALUE syntax).
+raise_adduser() {
+  local key=$1 value=$2 current
+  [ -f "$ADDUSER_CONF" ] || return 0
+  current=$(awk -F= -v k="$key" -v d="$NORMAL_MIN" '$1 == k { v = $2 } END { print (v == "" ? d : v) }' "$ADDUSER_CONF")
+  [ "$current" -lt "$value" ] || return 0
+  rewrite "$ADDUSER_CONF" -v k="$key" -v v="$value" '
+    $0 ~ "^" k "=" { print k "=" v; done = 1; next }
+    { print }
+    END { if (!done) print k "=" v }'
+}
+
+uid_floor=$(floor uid)
+gid_floor=$(floor gid)
+if [ "$uid_floor" -gt 0 ]; then
+  raise_defs UID_MIN "$uid_floor"
+  raise_adduser FIRST_UID "$uid_floor"
+fi
+if [ "$gid_floor" -gt 0 ]; then
+  raise_defs GID_MIN "$gid_floor"
+  raise_adduser FIRST_GID "$gid_floor"
+fi
