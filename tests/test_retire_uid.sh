@@ -51,6 +51,7 @@ expect "userdel: exit 0" '[ $? -eq 0 ]'
 expect "userdel: uid and private gid recorded" 'grep -q "^uid 1002 agents " "$T/state/retired" && grep -q "^gid 1002 agents " "$T/state/retired"'
 expect "userdel: UID_MIN and GID_MIN raised to 1003" '[ "$(val UID_MIN)" = 1003 ] && [ "$(val GID_MIN)" = 1003 ]'
 expect "userdel: FIRST_UID/FIRST_GID set, comments kept" '[ "$(conf FIRST_UID)" = 1003 ] && [ "$(conf FIRST_GID)" = 1003 ] && grep -q "^#LAST_UID" "$T/etc/adduser.conf"'
+expect "userdel: SYS_UID_MAX/SYS_GID_MAX pinned to 999 (unset, they would follow UID_MIN)" '[ "$(val SYS_UID_MAX)" = 999 ] && [ "$(val SYS_GID_MAX)" = 999 ]'
 expect "userdel: other login.defs lines kept" 'grep -q "^USERGROUPS_ENAB yes" "$T/etc/login.defs" && [ "$(val UID_MAX)" = 60000 ]'
 del userdel agents
 expect "re-run: ledger not duplicated" '[ "$(wc -l <"$T/state/retired")" -eq 2 ]'
@@ -74,6 +75,16 @@ sed -i "s/^UID_MIN.*/UID_MIN 1000/" "$T/etc/login.defs"
 expect "check fails when UID_MIN is lowered" 'check_out | grep -q "UID_MIN is 1000"'
 rm "$T/etc/shadow-maint/groupdel-pre.d/retire-uid"
 expect "check fails when a hook is missing" 'check_out | grep -q "hook missing"'
+setup
+printf 'SYS_UID_MAX\t\t  899\n' >>"$T/etc/login.defs"
+del userdel agents
+expect "an explicit SYS_UID_MAX is kept" '[ "$(val SYS_UID_MAX)" = 899 ] && [ "$(val SYS_GID_MAX)" = 999 ]'
+setup
+del userdel agents
+sed -i "/^SYS_UID_MAX/d" "$T/etc/login.defs"
+expect "check fails when SYS_UID_MAX, unset, follows UID_MIN onto a retired uid" 'check_out | grep -q "SYS_UID_MAX is 1002 (unset: UID_MIN - 1), reaching retired uid 1002"'
+sed -i "s/^SYS_GID_MAX.*/SYS_GID_MAX 1500/" "$T/etc/login.defs"
+expect "check fails when SYS_GID_MAX reaches a retired gid" 'check_out | grep -q "SYS_GID_MAX is 1500 in .*, reaching retired gid 1002"'
 setup
 (umask 077; del userdel agents)
 expect "root umask 077: ledger still world-readable" '[ "$(stat -c %a "$T/state/retired")" = 644 ]'

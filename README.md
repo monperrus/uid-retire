@@ -35,12 +35,18 @@ code, so it is not used.
    already public in `/etc/passwd`, and lets the check run as any user.
 4. Raises `UID_MIN`/`GID_MIN` in `/etc/login.defs` (read by `useradd`/`groupadd`) and
    `FIRST_UID`/`FIRST_GID` in `/etc/adduser.conf` (read by `adduser`) to max(retired) + 1. It
-   never lowers them. Files are rewritten atomically, keeping owner and mode, under a lock.
+   never lowers them. When `SYS_UID_MAX`/`SYS_GID_MAX` are unset it writes them as 999: unset,
+   they are `UID_MIN - 1`, and `useradd --system` picks from the top of the system range, so it
+   would hand out the newest retired id. Files are rewritten atomically, keeping owner and mode,
+   under a lock.
 5. Exits non-zero on any error, so the deletion stops rather than freeing the id silently.
 
 `uid-retire-check` is the pass/fail check of the guarantee: silent with exit 0 when it holds;
 otherwise one line per violation and exit 1. Violations: the hook is missing; a floor is below
-max(retired) + 1; a live user or group holds a retired id under another name.
+max(retired) + 1; `SYS_UID_MAX`/`SYS_GID_MAX` (set, or `UID_MIN - 1` when unset) reaches a
+retired id; a live user or group holds a retired id under another name. A host installed before
+the hook pinned them fails the check until `SYS_UID_MAX 999` and `SYS_GID_MAX 999` are set in
+`/etc/login.defs`.
 
 Known limits:
 

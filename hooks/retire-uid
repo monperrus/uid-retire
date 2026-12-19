@@ -2,7 +2,9 @@
 # retire-uid: shadow-utils userdel-pre.d / groupdel-pre.d hook that makes a deleted uid or gid
 # never come back. It records the id in a ledger, then raises the floor from which useradd
 # (UID_MIN/GID_MIN in login.defs) and adduser (FIRST_UID/FIRST_GID in adduser.conf) pick new
-# ids to max(retired) + 1, never lowering it. A non-zero exit makes userdel/groupdel abort
+# ids to max(retired) + 1, never lowering it. It also pins SYS_UID_MAX/SYS_GID_MAX to 999 when
+# unset: unset, they are UID_MIN - 1, so raising UID_MIN would hand the newest retired id to
+# `useradd --system`. A non-zero exit makes userdel/groupdel abort
 # (shadow >= 4.10), so a broken hook blocks the deletion instead of failing silently.
 #
 # Input (from run_parts): ACTION=userdel|groupdel, SUBJECT=<user or group name>.
@@ -109,13 +111,23 @@ raise_adduser() {
     END { if (!done) print k "=" v }'
 }
 
+# Write KEY VALUE in login.defs when KEY is unset; an explicit value is the admin's.
+pin_defs() {
+  local key=$1 value=$2 current
+  current=$(defs_get "$key" "")
+  [ -z "$current" ] || return 0
+  rewrite "$LOGIN_DEFS" -v k="$key" -v v="$value" '{ print } END { print k "\t\t " v }'
+}
+
 uid_floor=$(floor uid)
 gid_floor=$(floor gid)
 if [ "$uid_floor" -gt 0 ]; then
+  pin_defs SYS_UID_MAX $((NORMAL_MIN - 1))
   raise_defs UID_MIN "$uid_floor"
   raise_adduser FIRST_UID "$uid_floor"
 fi
 if [ "$gid_floor" -gt 0 ]; then
+  pin_defs SYS_GID_MAX $((NORMAL_MIN - 1))
   raise_defs GID_MIN "$gid_floor"
   raise_adduser FIRST_GID "$gid_floor"
 fi

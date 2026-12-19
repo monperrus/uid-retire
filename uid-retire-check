@@ -3,6 +3,8 @@
 # one line per violation on stdout and exit 1 otherwise. Violations:
 #   - the hook is missing or not executable in userdel-pre.d / groupdel-pre.d;
 #   - UID_MIN/GID_MIN (login.defs) or FIRST_UID/FIRST_GID (adduser.conf) below max(retired) + 1;
+#   - SYS_UID_MAX/SYS_GID_MAX (login.defs; unset, UID_MIN/GID_MIN - 1) at or above the lowest
+#     retired id, so `useradd --system` could hand it out;
 #   - a live user or group holds a retired id under another name (created with an explicit
 #     -u/-g, or by hand). The same name is no violation: the hook runs before userdel/groupdel,
 #     which can still refuse afterwards (user logged in), leaving the entry in place.
@@ -30,6 +32,15 @@ if [ -f "$LEDGER" ]; then
     if [ "$kind" = uid ]; then defs=UID_MIN conf=FIRST_UID db=passwd; else defs=GID_MIN conf=FIRST_GID db=group; fi
     v=$(awk -v k="$defs" '$1 == k { v = $2 } END { print (v == "" ? 1000 : v) }' "$ETC/login.defs")
     [ "$v" -ge "$floor" ] || bad "$defs is $v in $ETC/login.defs, below $floor"
+    # `useradd --system` picks from the top of [SYS_*_MIN, SYS_*_MAX]; unset, the max is *_MIN - 1.
+    lowest=$(awk -v k="$kind" '$1 == k && (m == "" || $2 + 0 < m) { m = $2 + 0 } END { print m }' "$LEDGER")
+    sys=SYS_${defs%_MIN}_MAX
+    s=$(awk -v k="$sys" '$1 == k { v = $2 } END { print v }' "$ETC/login.defs")
+    if [ -z "$s" ]; then
+      [ $((v - 1)) -lt "$lowest" ] || bad "$sys is $((v - 1)) (unset: $defs - 1), reaching retired $kind $lowest"
+    else
+      [ "$s" -lt "$lowest" ] || bad "$sys is $s in $ETC/login.defs, reaching retired $kind $lowest"
+    fi
     if [ -f "$ETC/adduser.conf" ]; then
       v=$(awk -F= -v k="$conf" '$1 == k { v = $2 } END { print (v == "" ? 1000 : v) }' "$ETC/adduser.conf")
       [ "$v" -ge "$floor" ] || bad "$conf is $v in $ETC/adduser.conf, below $floor"
